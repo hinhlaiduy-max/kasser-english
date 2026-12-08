@@ -7046,11 +7046,51 @@ button {
     };
     paint();
   }
+  var GEMINI_KEY_STORAGE = "kasser_gemini_api_key";
+  var GEMINI_MODEL_STORAGE = "kasser_gemini_model";
+  function escapeHtml(str) {
+    return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+  async function callGeminiApi({ apiKey, model, systemPrompt, history }) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const contents = history.map((m) => ({
+      role: m.from === "user" ? "user" : "model",
+      parts: [{ text: m.text }]
+    }));
+    const body = {
+      system_instruction: { parts: [{ text: systemPrompt }] },
+      contents,
+      generationConfig: { temperature: 0.7, maxOutputTokens: 600 }
+    };
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.error?.message || `HTTP ${res.status}`);
+    }
+    const reply = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("").trim();
+    if (!reply) throw new Error("Gemini kh\xF4ng tr\u1EA3 v\u1EC1 n\u1ED9i dung.");
+    return reply;
+  }
   function renderRoleplayView(container) {
+    let activeTab = "gemini";
     let scIdx = 0;
     let step = 0;
     let messages = [{ from: "kasser", text: ROLEPLAY_SCENARIOS[0].opener }];
     let usedTargets = /* @__PURE__ */ new Set();
+    let apiKey = localStorage.getItem(GEMINI_KEY_STORAGE) || "";
+    let model = localStorage.getItem(GEMINI_MODEL_STORAGE) || "gemini-2.5-flash";
+    let showConfig = !apiKey;
+    let isLoading = false;
+    let geminiHistory = [
+      {
+        from: "kasser",
+        text: "Xin ch\xE0o! M\xECnh l\xE0 Kasser AI. H\xE3y nh\u1EAFn b\u1EB1ng ti\u1EBFng Anh ho\u1EB7c ti\u1EBFng Vi\u1EC7t \u0111\u1EC3 luy\u1EC7n giao ti\u1EBFp, s\u1EEDa l\u1ED7i ng\u1EEF ph\xE1p, ho\u1EB7c h\u1ECFi b\u1EA5t k\u1EF3 t\u1EEB v\u1EF1ng n\xE0o nh\xE9!"
+      }
+    ];
     const selectScenario = (i) => {
       scIdx = i;
       step = 0;
@@ -7060,77 +7100,251 @@ button {
     };
     const paint = () => {
       const sc = ROLEPLAY_SCENARIOS[scIdx];
+      const hasKey = Boolean(apiKey.trim());
       container.innerHTML = `
       <div class="view-fade flex" style="flex-direction:column; gap:16px;">
         <div class="card">
-          <h1 style="font-size:1.3rem;">\u{1F4AC} Tr\xF2 chuy\u1EC7n nh\u1EADp vai c\xF9ng Kasser</h1>
-          <div class="flex flex-wrap gap-2 mt-3">
-            ${ROLEPLAY_SCENARIOS.map((s, i) => `
-              <button type="button" class="btn btn-sm ${i === scIdx ? "btn-primary" : ""}" data-rp-sc="${i}">
-                ${s.icon} ${s.title}
-              </button>
-            `).join("")}
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="flex items-center justify-between flex-wrap gap-2 mb-3">
-            <div class="flex items-center gap-2">
-              ${renderMascotSvg(store.get().activePet, { size: 42 })}
-              <div>
-                <strong>${sc.kasserRole}</strong>
-                <div class="muted" style="font-size:0.76rem;">C\u1EA5p \u0111\u1ED9 ${sc.level}</div>
+          <div class="flex items-center justify-between flex-wrap gap-2">
+            <div>
+              <h1 style="font-size:1.3rem;">\u{1F4AC} Tr\xF2 chuy\u1EC7n AI c\xF9ng Kasser & Gemini</h1>
+              <div class="muted" style="font-size:0.82rem;">
+                Tr\u1EA1ng th\xE1i: ${hasKey ? `<span class="badge badge-green">\u2713 \u0110\xE3 k\u1EBFt n\u1ED1i (${escapeHtml(model)})</span>` : `<span class="badge badge-amber">Ch\u1EBF \u0111\u1ED9 Offline m\u1EABu</span>`}
               </div>
             </div>
-            <div class="flex items-center gap-1 flex-wrap">
-              <span style="font-size:0.78rem; font-weight:600;">Nhi\u1EC7m v\u1EE5 3 t\u1EEB:</span>
-              ${sc.targets.map((t) => `
-                <span class="badge ${usedTargets.has(t) ? "badge-green" : "badge-amber"}">${usedTargets.has(t) ? "\u2713 " : ""}${t}</span>
+            <div class="flex gap-2 flex-wrap">
+              <button type="button" class="btn btn-sm ${activeTab === "gemini" ? "btn-primary" : ""}" data-chat-tab="gemini">\u2728 Chat Gemini AI</button>
+              <button type="button" class="btn btn-sm ${activeTab === "roleplay" ? "btn-primary" : ""}" data-chat-tab="roleplay">\u{1F3AD} Nh\u1EADp vai (3 t\u1EEB)</button>
+              <button type="button" class="btn btn-sm" id="btn-toggle-gemini-cfg">\u2699\uFE0F ${hasKey ? "C\xE0i \u0111\u1EB7t Gemini" : "K\u1EBFt n\u1ED1i Gemini API"}</button>
+            </div>
+          </div>
+
+          ${showConfig ? `
+            <div class="mt-3" style="padding:14px; border-radius:12px; background:var(--card-alt); border:1px solid var(--line);">
+              <div class="flex items-center justify-between flex-wrap gap-2 mb-2">
+                <strong>\u{1F511} K\u1EBFt n\u1ED1i Google Gemini (Pro / Flash)</strong>
+                <div class="flex gap-2 flex-wrap">
+                  <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" class="btn btn-sm">L\u1EA5y API Key mi\u1EC5n ph\xED \u2197</a>
+                  <a href="https://gemini.google.com" target="_blank" rel="noopener" class="btn btn-sm">M\u1EDF Gemini Web \u2197</a>
+                </div>
+              </div>
+              <p class="muted" style="font-size:0.8rem; margin-bottom:10px;">
+                L\u01B0u \xFD: Google kh\xF4ng cho web b\xEAn ngo\xE0i \u0111\u0103ng nh\u1EADp tr\u1EF1c ti\u1EBFp g\xF3i thu\xEA bao <em>gemini.google.com</em>, n\xEAn b\u1EA1n h\xE3y d\xE1n <strong>Gemini API Key</strong> (t\u1EA1o mi\u1EC5n ph\xED t\u1EA1i Google AI Studio). Key ch\u1EC9 l\u01B0u tr\xEAn tr\xECnh duy\u1EC7t c\u1EE7a b\u1EA1n.
+              </p>
+              <div class="flex gap-2 flex-wrap">
+                <input id="gemini-key-input" type="password" class="input" style="flex:1; min-width:220px;" placeholder="D\xE1n Gemini API Key (AIza...)..." value="${escapeHtml(apiKey)}" />
+                <select id="gemini-model-select" class="input" style="width:auto; min-width:170px;">
+                  <option value="gemini-2.5-flash" ${model === "gemini-2.5-flash" ? "selected" : ""}>Gemini 2.5 Flash (Nhanh)</option>
+                  <option value="gemini-2.5-pro" ${model === "gemini-2.5-pro" ? "selected" : ""}>Gemini 2.5 Pro (Th\xF4ng minh)</option>
+                  <option value="gemini-2.0-flash" ${model === "gemini-2.0-flash" ? "selected" : ""}>Gemini 2.0 Flash</option>
+                </select>
+                <button type="button" class="btn btn-primary" id="btn-save-gemini">L\u01B0u & K\u1EBFt n\u1ED1i</button>
+                ${hasKey ? `<button type="button" class="btn" id="btn-clear-gemini">\u0110\u0103ng xu\u1EA5t Key</button>` : ""}
+              </div>
+            </div>
+          ` : ""}
+        </div>
+
+        ${activeTab === "gemini" ? `
+          <div class="card">
+            <div class="flex items-center justify-between flex-wrap gap-2 mb-3">
+              <div class="flex items-center gap-2">
+                ${renderMascotSvg(store.get().activePet, { size: 42 })}
+                <div>
+                  <strong>Kasser AI Tutor (${hasKey ? escapeHtml(model) : "Offline"})</strong>
+                  <div class="muted" style="font-size:0.76rem;">Luy\u1EC7n giao ti\u1EBFp \xB7 S\u1EEDa ng\u1EEF ph\xE1p \xB7 Gi\u1EA3i th\xEDch song ng\u1EEF</div>
+                </div>
+              </div>
+              <div class="flex gap-2">
+                <button type="button" class="btn btn-sm" id="btn-gemini-mic">\u{1F399}\uFE0F N\xF3i</button>
+                <button type="button" class="btn btn-sm" id="btn-gemini-clear-chat">\u{1F5D1}\uFE0F X\xF3a chat</button>
+              </div>
+            </div>
+
+            <div id="gemini-chat-box" style="display:flex; flex-direction:column; gap:10px; max-height:360px; overflow-y:auto; padding:12px; background:var(--card-alt); border-radius:12px;">
+              ${geminiHistory.map((m) => `
+                <div class="dialogue-bubble ${m.from === "user" ? "right" : ""}" style="max-width:85%; white-space:pre-wrap;">
+                  <div class="flex items-center justify-between gap-2">
+                    <strong style="font-size:0.76rem;">${m.from === "kasser" ? "\u2728 Kasser AI" : "B\u1EA1n"}</strong>
+                    ${m.from === "kasser" ? `<button type="button" class="btn btn-sm btn-ghost" data-rp-say="${escapeHtml(m.text)}" style="padding:0 4px;">\u{1F50A}</button>` : ""}
+                  </div>
+                  <div>${escapeHtml(m.text)}</div>
+                </div>
+              `).join("")}
+              ${isLoading ? `<div class="muted" style="font-size:0.84rem;">\u23F3 \u0110ang suy ngh\u0129...</div>` : ""}
+            </div>
+
+            <form id="gemini-chat-form" class="flex gap-2 mt-3">
+              <input id="gemini-chat-input" class="input" placeholder="Nh\u1EADp ti\u1EBFng Anh ho\u1EB7c h\u1ECFi b\u1EA5t k\u1EF3 \u0111i\u1EC1u g\xEC..." ${isLoading ? "disabled" : ""} required />
+              <button class="btn btn-primary" type="submit" ${isLoading ? "disabled" : ""}>G\u1EEDi</button>
+            </form>
+          </div>
+        ` : `
+          <div class="card">
+            <div class="flex flex-wrap gap-2 mb-3">
+              ${ROLEPLAY_SCENARIOS.map((s, i) => `
+                <button type="button" class="btn btn-sm ${i === scIdx ? "btn-primary" : ""}" data-rp-sc="${i}">
+                  ${s.icon} ${s.title}
+                </button>
               `).join("")}
             </div>
-          </div>
 
-          <div style="display:flex; flex-direction:column; gap:10px; max-height:300px; overflow-y:auto; padding:12px; background:var(--card-alt); border-radius:12px;">
-            ${messages.map((m) => `
-              <div class="dialogue-bubble ${m.from === "user" ? "right" : ""}" style="max-width:85%;">
-                <div class="flex items-center justify-between gap-2">
-                  <strong style="font-size:0.76rem;">${m.from === "kasser" ? "Kasser" : "B\u1EA1n"}</strong>
-                  ${m.from === "kasser" ? `<button type="button" class="btn btn-sm btn-ghost" data-rp-say="${m.text.replace(/"/g, "&quot;")}" style="padding:0 4px;">\u{1F50A}</button>` : ""}
+            <div class="flex items-center justify-between flex-wrap gap-2 mb-3">
+              <div class="flex items-center gap-2">
+                ${renderMascotSvg(store.get().activePet, { size: 42 })}
+                <div>
+                  <strong>${sc.kasserRole}</strong>
+                  <div class="muted" style="font-size:0.76rem;">C\u1EA5p \u0111\u1ED9 ${sc.level} \xB7 ${hasKey ? "Gemini AI th\u1EADt" : "K\u1ECBch b\u1EA3n Offline"}</div>
                 </div>
-                <div>${m.text}</div>
               </div>
-            `).join("")}
-          </div>
+              <div class="flex items-center gap-1 flex-wrap">
+                <span style="font-size:0.78rem; font-weight:600;">Nhi\u1EC7m v\u1EE5 3 t\u1EEB:</span>
+                ${sc.targets.map((t) => `
+                  <span class="badge ${usedTargets.has(t) ? "badge-green" : "badge-amber"}">${usedTargets.has(t) ? "\u2713 " : ""}${t}</span>
+                `).join("")}
+              </div>
+            </div>
 
-          <form id="rp-form" class="flex gap-2 mt-3">
-            <input id="rp-input" class="input" placeholder="Nh\u1EADp c\xE2u tr\u1EA3 l\u1EDDi b\u1EB1ng ti\u1EBFng Anh (nh\u1EDB l\u1ED3ng gh\xE9p 3 t\u1EEB m\u1EE5c ti\xEAu)..." required />
-            <button class="btn btn-primary" type="submit">G\u1EEDi</button>
-          </form>
-        </div>
+            <div id="rp-chat-box" style="display:flex; flex-direction:column; gap:10px; max-height:300px; overflow-y:auto; padding:12px; background:var(--card-alt); border-radius:12px;">
+              ${messages.map((m) => `
+                <div class="dialogue-bubble ${m.from === "user" ? "right" : ""}" style="max-width:85%; white-space:pre-wrap;">
+                  <div class="flex items-center justify-between gap-2">
+                    <strong style="font-size:0.76rem;">${m.from === "kasser" ? "Kasser" : "B\u1EA1n"}</strong>
+                    ${m.from === "kasser" ? `<button type="button" class="btn btn-sm btn-ghost" data-rp-say="${escapeHtml(m.text)}" style="padding:0 4px;">\u{1F50A}</button>` : ""}
+                  </div>
+                  <div>${escapeHtml(m.text)}</div>
+                </div>
+              `).join("")}
+              ${isLoading ? `<div class="muted" style="font-size:0.84rem;">\u23F3 Kasser \u0111ang tr\u1EA3 l\u1EDDi...</div>` : ""}
+            </div>
+
+            <form id="rp-form" class="flex gap-2 mt-3">
+              <input id="rp-input" class="input" placeholder="Nh\u1EADp c\xE2u tr\u1EA3 l\u1EDDi b\u1EB1ng ti\u1EBFng Anh (nh\u1EDB l\u1ED3ng gh\xE9p 3 t\u1EEB m\u1EE5c ti\xEAu)..." ${isLoading ? "disabled" : ""} required />
+              <button class="btn btn-primary" type="submit" ${isLoading ? "disabled" : ""}>G\u1EEDi</button>
+            </form>
+          </div>
+        `}
       </div>
     `;
+      const box = container.querySelector("#gemini-chat-box") || container.querySelector("#rp-chat-box");
+      if (box) box.scrollTop = box.scrollHeight;
+      container.querySelectorAll("[data-chat-tab]").forEach((b) => {
+        b.addEventListener("click", () => {
+          activeTab = b.dataset.chatTab;
+          paint();
+        });
+      });
+      container.querySelector("#btn-toggle-gemini-cfg")?.addEventListener("click", () => {
+        showConfig = !showConfig;
+        paint();
+      });
+      container.querySelector("#btn-save-gemini")?.addEventListener("click", () => {
+        const k = container.querySelector("#gemini-key-input").value.trim();
+        const m = container.querySelector("#gemini-model-select").value;
+        if (!k) {
+          showToast("Vui l\xF2ng nh\u1EADp Gemini API Key!", "error");
+          return;
+        }
+        apiKey = k;
+        model = m;
+        localStorage.setItem(GEMINI_KEY_STORAGE, apiKey);
+        localStorage.setItem(GEMINI_MODEL_STORAGE, model);
+        showConfig = false;
+        showToast(`\u0110\xE3 k\u1EBFt n\u1ED1i ${model}!`, "success");
+        paint();
+      });
+      container.querySelector("#btn-clear-gemini")?.addEventListener("click", () => {
+        apiKey = "";
+        localStorage.removeItem(GEMINI_KEY_STORAGE);
+        showToast("\u0110\xE3 x\xF3a Gemini API Key", "info");
+        paint();
+      });
+      container.querySelector("#btn-gemini-clear-chat")?.addEventListener("click", () => {
+        geminiHistory = [{ from: "kasser", text: "\u0110\xE3 l\xE0m m\u1EDBi cu\u1ED9c tr\xF2 chuy\u1EC7n! B\u1EA1n mu\u1ED1n luy\u1EC7n ch\u1EE7 \u0111\u1EC1 ti\u1EBFng Anh n\xE0o?" }];
+        paint();
+      });
+      container.querySelector("#btn-gemini-mic")?.addEventListener("click", () => {
+        if (!audio.canRecognize()) {
+          showToast("Tr\xECnh duy\u1EC7t n\xE0y ch\u01B0a h\u1ED7 tr\u1EE3 nh\u1EADn di\u1EC7n gi\u1ECDng n\xF3i", "error");
+          return;
+        }
+        showToast("\u0110ang nghe... h\xE3y n\xF3i ti\u1EBFng Anh", "info");
+        audio.listen("en-US", (transcript) => {
+          const inp = container.querySelector("#gemini-chat-input");
+          if (inp) inp.value = transcript;
+        }, (err) => {
+          showToast(`L\u1ED7i micro: ${err}`, "error");
+        });
+      });
       container.querySelectorAll("[data-rp-sc]").forEach((b) => b.addEventListener("click", () => selectScenario(Number(b.dataset.rpSc))));
       container.querySelectorAll("[data-rp-say]").forEach((b) => b.addEventListener("click", () => audio.speak(b.dataset.rpSay)));
-      container.querySelector("#rp-form")?.addEventListener("submit", (e) => {
+      container.querySelector("#gemini-chat-form")?.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const txt = container.querySelector("#gemini-chat-input").value.trim();
+        if (!txt || isLoading) return;
+        geminiHistory.push({ from: "user", text: txt });
+        isLoading = true;
+        paint();
+        try {
+          let reply = "";
+          if (apiKey.trim()) {
+            reply = await callGeminiApi({
+              apiKey: apiKey.trim(),
+              model,
+              systemPrompt: "You are Kasser, a friendly English tutor for Vietnamese learners. Reply concisely in natural English, gently correct any grammar mistakes in Vietnamese if needed, and encourage the learner.",
+              history: geminiHistory.slice(-12)
+            });
+          } else {
+            reply = `M\xECnh \u0111\xE3 nh\u1EADn \u0111\u01B0\u1EE3c: "${txt}".
+(Hi\u1EC7n \u0111ang \u1EDF ch\u1EBF \u0111\u1ED9 Offline m\u1EABu. H\xE3y b\u1EA5m "K\u1EBFt n\u1ED1i Gemini API" \u1EDF tr\xEAn v\xE0 d\xE1n API Key t\u1EEB Google AI Studio \u0111\u1EC3 tr\xF2 chuy\u1EC7n v\u1EDBi Gemini Pro/Flash th\u1EADt nh\xE9!)`;
+          }
+          geminiHistory.push({ from: "kasser", text: reply });
+          store.addXp(10, "gemini-chat");
+          store.advanceQuest("dq-game", 1);
+        } catch (err) {
+          geminiHistory.push({ from: "kasser", text: `\u26A0\uFE0F L\u1ED7i k\u1EBFt n\u1ED1i Gemini: ${err.message}` });
+        } finally {
+          isLoading = false;
+          paint();
+        }
+      });
+      container.querySelector("#rp-form")?.addEventListener("submit", async (e) => {
         e.preventDefault();
         const txt = container.querySelector("#rp-input").value.trim();
-        if (!txt) return;
+        if (!txt || isLoading) return;
         messages.push({ from: "user", text: txt });
         const lower = txt.toLowerCase();
         sc.targets.forEach((t) => {
           if (lower.includes(t.toLowerCase())) usedTargets.add(t);
         });
-        const reply = sc.replies[step % sc.replies.length];
-        step++;
-        messages.push({ from: "kasser", text: reply });
-        audio.speak(reply);
-        store.addXp(10, "roleplay");
-        store.advanceQuest("dq-game", 1);
-        if (usedTargets.size === 3) {
-          store.addCurrency({ gold: 25 });
-          showToast("Ho\xE0n th\xE0nh \u0111\u1EE7 3 t\u1EEB m\u1EE5c ti\xEAu! +25 Xu v\xE0ng!", "success");
-        }
+        isLoading = true;
         paint();
+        try {
+          let reply = "";
+          if (apiKey.trim()) {
+            reply = await callGeminiApi({
+              apiKey: apiKey.trim(),
+              model,
+              systemPrompt: `You are roleplaying as "${sc.kasserRole}" (CEFR ${sc.level}) in scenario "${sc.title}". Keep replies short (1-3 sentences) in English at ${sc.level} level, and naturally invite the learner to use: ${sc.targets.join(", ")}.`,
+              history: messages.slice(-10)
+            });
+          } else {
+            reply = sc.replies[step % sc.replies.length];
+            step++;
+          }
+          messages.push({ from: "kasser", text: reply });
+          audio.speak(reply);
+          store.addXp(10, "roleplay");
+          store.advanceQuest("dq-game", 1);
+          if (usedTargets.size === 3) {
+            store.addCurrency({ gold: 25 });
+            showToast("Ho\xE0n th\xE0nh \u0111\u1EE7 3 t\u1EEB m\u1EE5c ti\xEAu! +25 Xu v\xE0ng!", "success");
+          }
+        } catch (err) {
+          messages.push({ from: "kasser", text: `\u26A0\uFE0F L\u1ED7i Gemini: ${err.message}` });
+        } finally {
+          isLoading = false;
+          paint();
+        }
       });
     };
     paint();
