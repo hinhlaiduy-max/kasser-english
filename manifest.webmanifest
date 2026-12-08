@@ -1,0 +1,31 @@
+{
+  "name": "Kasser English — Học Tiếng Anh Cho Người Việt",
+  "short_name": "Kasser English",
+  "description": "Ứng dụng học tiếng Anh CEFR A1-C1, TOEIC, IELTS với flashcard SRS, luyện nghe nói đọc viết và trò chơi.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#f3f5fa",
+  "theme_color": "#1f5fd6",
+  "lang": "vi",
+  "icons": [
+    {
+      "src": "./icons/icon-180.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    },
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
